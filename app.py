@@ -1,8 +1,8 @@
 import streamlit as st
 import json
-import os
 import random
 import string
+import pandas as pd
 from datetime import datetime, timedelta, date
 from pathlib import Path
 
@@ -13,7 +13,7 @@ DATA_DIR = Path("data")
 DATA_DIR.mkdir(exist_ok=True)
 
 st.set_page_config(
-    page_title="Calendar – Annual Records & Holidays",
+    page_title="Calendar – Annual Records, Holidays & Leave",
     page_icon="📅",
     layout="wide"
 )
@@ -25,17 +25,24 @@ def get_user_file(email: str) -> Path:
     safe = email.lower().replace("@", "_at_").replace(".", "_")
     return DATA_DIR / f"{safe}.json"
 
-def load_records(email: str) -> list:
+def load_data(email: str) -> dict:
+    """Load both records and leave data."""
     file = get_user_file(email)
     if file.exists():
         with open(file, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return []
+            data = json.load(f)
+            # Ensure structure
+            if "records" not in data:
+                data = {"records": data, "leaves": []}
+            if "leaves" not in data:
+                data["leaves"] = []
+            return data
+    return {"records": [], "leaves": []}
 
-def save_records(email: str, records: list):
+def save_data(email: str, data: dict):
     file = get_user_file(email)
     with open(file, "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2, ensure_ascii=False)
+        json.dump(data, f, indent=2, ensure_ascii=False)
 
 def generate_code(length: int = 6) -> str:
     return "".join(random.choices(string.digits, k=length))
@@ -79,8 +86,6 @@ def login_page():
                 st.session_state.verification_code = code
                 st.session_state.code_sent = True
                 st.session_state.temp_email = email.lower().strip()
-
-                # Demo: show the code on screen
                 st.success(f"Verification code sent! (Demo code: **{code}**)")
                 st.info("In a real system this code would be emailed to you.")
 
@@ -98,51 +103,63 @@ def login_page():
                     st.error("Incorrect code. Please try again.")
 
     st.markdown("---")
-    st.caption("Demo mode: the verification code is shown on screen. Replace with real email sending for production.")
+    st.caption("Demo mode: the verification code is shown on screen.")
 
 # ======================
 # CALENDAR HELPERS
 # ======================
 def get_month_matrix(year: int, month: int):
-    """
-    Return a list of weeks.
-    Week starts on Sunday (first column) and ends on Saturday (last column).
-    """
+    """Week starts on Sunday → ends on Saturday."""
     first = date(year, month, 1)
-    # Sunday = 6 in Python's weekday(), so we calculate offset to previous Sunday
     start = first - timedelta(days=(first.weekday() + 1) % 7)
     
     weeks = []
     current = start
     for _ in range(6):
-        week = []
-        for _ in range(7):
-            week.append(current)
-            current += timedelta(days=1)
+        week = [current + timedelta(days=i) for i in range(7)]
         weeks.append(week)
-        # Stop if we have gone past the current month
+        current += timedelta(days=7)
         if current.month != month and current.day > 7:
             break
     return weeks
 
-def render_month_view(records: list, current: date):
+def render_month_view(records: list, leaves: list, current: date):
     year, month = current.year, current.month
     st.subheader(current.strftime("%B %Y"))
 
-    # Navigation
-    c1, c2, c3, c4 = st.columns([1, 1, 1, 5])
-    with c1:
+    # ---- Year & Month Selectors ----
+    col_y, col_m, col_nav1, col_nav2, col_nav3 = st.columns([1.2, 1.5, 1, 1, 1])
+    
+    with col_y:
+        years = list(range(date.today().year - 5, date.today().year + 6))
+        selected_year = st.selectbox("Year", years, index=years.index(year), key="select_year")
+    
+    with col_m:
+        months = list(range(1, 13))
+        month_names = [date(2000, m, 1).strftime("%B") for m in months]
+        selected_month = st.selectbox(
+            "Month",
+            months,
+            format_func=lambda m: month_names[m-1],
+            index=month-1,
+            key="select_month"
+        )
+    
+    # Apply selection
+    if selected_year != year or selected_month != month:
+        st.session_state.current_date = date(selected_year, selected_month, 1)
+        st.rerun()
+
+    with col_nav1:
         if st.button("◀ Prev"):
-            if month == 1:
-                st.session_state.current_date = date(year - 1, 12, 1)
-            else:
-                st.session_state.current_date = date(year, month - 1, 1)
+            new = date(year, month, 1) - timedelta(days=1)
+            st.session_state.current_date = date(new.year, new.month, 1)
             st.rerun()
-    with c2:
+    with col_nav2:
         if st.button("Today"):
             st.session_state.current_date = date.today()
             st.rerun()
-    with c3:
+    with col_nav3:
         if st.button("Next ▶"):
             if month == 12:
                 st.session_state.current_date = date(year + 1, 1, 1)
@@ -156,7 +173,6 @@ def render_month_view(records: list, current: date):
     days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     header_cols = st.columns(7)
     for i, day in enumerate(days):
-        # Make Sunday header also red
         if day == "Sun":
             header_cols[i].markdown(f"<b style='color:#ef4444'>{day}</b>", unsafe_allow_html=True)
         else:
@@ -169,7 +185,7 @@ def render_month_view(records: list, current: date):
             with cols[i]:
                 is_current_month = d.month == month
                 is_today = d == date.today()
-                is_sunday = d.weekday() == 6          # Sunday
+                is_sunday = d.weekday() == 6
 
                 style = ""
                 if is_today:
@@ -177,7 +193,6 @@ def render_month_view(records: list, current: date):
                 elif not is_current_month:
                     style = "opacity:0.4;"
 
-                # Date number color
                 if is_sunday:
                     date_html = f"<b style='color:#ef4444'>{d.day}</b>"
                 else:
@@ -185,21 +200,30 @@ def render_month_view(records: list, current: date):
 
                 st.markdown(f"<div style='{style}'>{date_html}</div>", unsafe_allow_html=True)
 
+                # Personal / Holiday records
                 day_records = [r for r in records if r["date"] == d.isoformat()]
-
-                for r in day_records[:3]:
+                for r in day_records[:2]:
                     color = "#ef4444" if r["type"] == "holiday" else "#10b981"
                     st.markdown(
-                        f"<div style='background:{color};color:white;font-size:0.7rem;"
+                        f"<div style='background:{color};color:white;font-size:0.68rem;"
                         f"padding:1px 4px;border-radius:4px;margin:1px 0;'>{r['title']}</div>",
                         unsafe_allow_html=True
                     )
-                if len(day_records) > 3:
-                    st.caption(f"+{len(day_records)-3} more")
 
-def render_week_view(records: list, current: date):
-    # Find the Sunday of the current week
-    # weekday(): Mon=0 ... Sun=6  →  go back to previous Sunday
+                # Leave records (by person)
+                day_leaves = [l for l in leaves if l["date"] == d.isoformat()]
+                for l in day_leaves[:2]:
+                    st.markdown(
+                        f"<div style='background:#8b5cf6;color:white;font-size:0.68rem;"
+                        f"padding:1px 4px;border-radius:4px;margin:1px 0;'>🏖 {l['person']}</div>",
+                        unsafe_allow_html=True
+                    )
+
+                total_extra = len(day_records) + len(day_leaves) - 4
+                if total_extra > 0:
+                    st.caption(f"+{total_extra} more")
+
+def render_week_view(records: list, leaves: list, current: date):
     sunday = current - timedelta(days=(current.weekday() + 1) % 7)
     saturday = sunday + timedelta(days=6)
 
@@ -220,15 +244,14 @@ def render_week_view(records: list, current: date):
             st.rerun()
 
     days = [sunday + timedelta(days=i) for i in range(7)]
-
     cols = st.columns(7)
+    
     for i, d in enumerate(days):
         with cols[i]:
             is_today = d == date.today()
             is_sunday = d.weekday() == 6
             bg = "background-color:#dbeafe;" if is_today else ""
 
-            # Day name + date
             if is_sunday:
                 label = f"<b style='color:#ef4444'>{d.strftime('%a %d')}</b>"
             else:
@@ -245,12 +268,25 @@ def render_week_view(records: list, current: date):
                     f"padding:3px 6px;border-radius:4px;margin:3px 0;'>{r['title']}</div>",
                     unsafe_allow_html=True
                 )
-                if r.get("notes"):
-                    st.caption(r["notes"][:40])
 
-def render_year_view(records: list, current: date):
+            day_leaves = [l for l in leaves if l["date"] == d.isoformat()]
+            for l in day_leaves:
+                st.markdown(
+                    f"<div style='background:#8b5cf6;color:white;font-size:0.75rem;"
+                    f"padding:3px 6px;border-radius:4px;margin:3px 0;'>🏖 {l['person']}</div>",
+                    unsafe_allow_html=True
+                )
+
+def render_year_view(records: list, leaves: list, current: date):
     year = current.year
     st.subheader(str(year))
+
+    # Year selector
+    years = list(range(date.today().year - 5, date.today().year + 6))
+    selected_year = st.selectbox("Select Year", years, index=years.index(year), key="year_view_select")
+    if selected_year != year:
+        st.session_state.current_date = date(selected_year, 1, 1)
+        st.rerun()
 
     c1, c2, c3, _ = st.columns([1, 1, 1, 5])
     with c1:
@@ -277,7 +313,6 @@ def render_year_view(records: list, current: date):
                 st.markdown(f"**{m_date.strftime('%B')}**")
                 weeks = get_month_matrix(year, m_date.month)
 
-                # Mini calendar text (Sunday first)
                 mini_lines = []
                 for week in weeks:
                     line_parts = []
@@ -286,8 +321,11 @@ def render_year_view(records: list, current: date):
                             line_parts.append("·")
                         else:
                             day_recs = [r for r in records if r["date"] == d.isoformat()]
-                            if d.weekday() == 6:          # Sunday → mark specially
+                            day_leaves = [l for l in leaves if l["date"] == d.isoformat()]
+                            if d.weekday() == 6:
                                 line_parts.append(f"[{d.day}]")
+                            elif day_leaves:
+                                line_parts.append(f"#{d.day}")
                             elif any(r["type"] == "holiday" for r in day_recs):
                                 line_parts.append(f"**{d.day}**")
                             elif day_recs:
@@ -298,19 +336,32 @@ def render_year_view(records: list, current: date):
                 st.code("\n".join(mini_lines), language=None)
 
 # ======================
-# MAIN APP (after login)
+# MAIN APP
 # ======================
 def main_app():
     email = st.session_state.email
-    records = load_records(email)
+    data = load_data(email)
+    records = data["records"]
+    leaves = data["leaves"]
 
-    # Sidebar
+    # ---------- Sidebar ----------
     with st.sidebar:
         st.write(f"👤 **{email}**")
         if st.button("Logout"):
             st.session_state.logged_in = False
             st.session_state.email = None
             st.rerun()
+
+        st.markdown("---")
+
+        # 1. Support the writer
+        st.markdown("### ☕ Support the Writer")
+        st.link_button(
+            "Buy me a coffee",
+            "https://buymeacoffee.com/itmasterngw",
+            use_container_width=True
+        )
+        st.caption("Thank you for your support!")
 
         st.markdown("---")
         st.subheader("View")
@@ -348,22 +399,89 @@ def main_app():
                         "notes": notes.strip()
                     }
                     records.append(new_record)
-                    save_records(email, records)
+                    data["records"] = records
+                    save_data(email, data)
                     st.success("Record saved!")
                     st.rerun()
 
-    # Main area
+        st.markdown("---")
+        # 2. Import Annual Leave
+        st.subheader("🏖 Import Annual Leave")
+        st.caption("Upload CSV or Excel with columns: **Person**, **Date** (YYYY-MM-DD)")
+
+        uploaded = st.file_uploader("Choose file", type=["csv", "xlsx", "xls"])
+
+        if uploaded:
+            try:
+                if uploaded.name.endswith(".csv"):
+                    df = pd.read_csv(uploaded)
+                else:
+                    df = pd.read_excel(uploaded)
+
+                # Normalize column names
+                df.columns = [c.strip().lower() for c in df.columns]
+                
+                if "person" not in df.columns or "date" not in df.columns:
+                    st.error("File must contain columns named **Person** and **Date**")
+                else:
+                    st.write("Preview:")
+                    st.dataframe(df.head())
+
+                    if st.button("Import Leave Data", type="primary"):
+                        new_leaves = []
+                        for _, row in df.iterrows():
+                            try:
+                                p = str(row["person"]).strip()
+                                d = pd.to_datetime(row["date"]).date().isoformat()
+                                new_leaves.append({
+                                    "id": uid(),
+                                    "person": p,
+                                    "date": d
+                                })
+                            except Exception:
+                                continue
+
+                        # Merge (avoid exact duplicates)
+                        existing = {(l["person"], l["date"]) for l in leaves}
+                        added = 0
+                        for nl in new_leaves:
+                            key = (nl["person"], nl["date"])
+                            if key not in existing:
+                                leaves.append(nl)
+                                existing.add(key)
+                                added += 1
+
+                        data["leaves"] = leaves
+                        save_data(email, data)
+                        st.success(f"Imported {added} leave record(s)!")
+                        st.rerun()
+            except Exception as e:
+                st.error(f"Error reading file: {e}")
+
+        # Show current leave summary
+        if leaves:
+            st.markdown("**Current Leave Records**")
+            leave_df = pd.DataFrame(leaves)
+            st.dataframe(leave_df[["person", "date"]].sort_values("date"), use_container_width=True)
+            
+            if st.button("Clear All Leave Data", type="secondary"):
+                data["leaves"] = []
+                save_data(email, data)
+                st.rerun()
+
+    # ---------- Main Area ----------
     st.title("📅 My Calendar")
 
     if view == "Month":
-        render_month_view(records, st.session_state.current_date)
+        render_month_view(records, leaves, st.session_state.current_date)
     elif view == "Week":
-        render_week_view(records, st.session_state.current_date)
+        render_week_view(records, leaves, st.session_state.current_date)
     else:
-        render_year_view(records, st.session_state.current_date)
+        render_year_view(records, leaves, st.session_state.current_date)
 
+    # ---------- Records List ----------
     st.markdown("---")
-    st.subheader("📋 All Records")
+    st.subheader("📋 All Records (Personal & Holidays)")
 
     filter_type = st.selectbox("Filter", ["All", "Personal", "Holidays"], key="filter")
     filtered = records
@@ -375,7 +493,7 @@ def main_app():
     filtered = sorted(filtered, key=lambda x: x["date"])
 
     if not filtered:
-        st.info("No records yet. Add one from the sidebar!")
+        st.info("No personal/holiday records yet.")
     else:
         for r in filtered:
             col1, col2, col3 = st.columns([4, 1, 1])
@@ -388,16 +506,15 @@ def main_app():
             with col3:
                 if st.button("🗑️ Del", key=f"del_{r['id']}"):
                     records = [x for x in records if x["id"] != r["id"]]
-                    save_records(email, records)
+                    data["records"] = records
+                    save_data(email, data)
                     st.rerun()
 
-            # Inline edit form
             if st.session_state.get("editing") == r["id"]:
                 with st.form(f"edit_form_{r['id']}"):
                     new_title = st.text_input("Title", value=r["title"])
                     new_type = st.selectbox(
-                        "Type",
-                        ["personal", "holiday"],
+                        "Type", ["personal", "holiday"],
                         index=0 if r["type"] == "personal" else 1
                     )
                     new_date = st.date_input("Date", value=date.fromisoformat(r["date"]))
@@ -409,7 +526,8 @@ def main_app():
                             r["type"] = new_type
                             r["date"] = new_date.isoformat()
                             r["notes"] = new_notes.strip()
-                            save_records(email, records)
+                            data["records"] = records
+                            save_data(email, data)
                             st.session_state.editing = None
                             st.rerun()
                     with c2:
