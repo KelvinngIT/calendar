@@ -80,8 +80,7 @@ def login_page():
                 st.session_state.code_sent = True
                 st.session_state.temp_email = email.lower().strip()
 
-                # For demo purposes we show the code.
-                # In production you would send it via email (SMTP / SendGrid / etc.)
+                # Demo: show the code on screen
                 st.success(f"Verification code sent! (Demo code: **{code}**)")
                 st.info("In a real system this code would be emailed to you.")
 
@@ -105,9 +104,14 @@ def login_page():
 # CALENDAR HELPERS
 # ======================
 def get_month_matrix(year: int, month: int):
-    """Return a list of weeks, each week is a list of date objects (or None)."""
+    """
+    Return a list of weeks.
+    Week starts on Sunday (first column) and ends on Saturday (last column).
+    """
     first = date(year, month, 1)
-    start = first - timedelta(days=first.weekday())  # Monday start
+    # Sunday = 6 in Python's weekday(), so we calculate offset to previous Sunday
+    start = first - timedelta(days=(first.weekday() + 1) % 7)
+    
     weeks = []
     current = start
     for _ in range(6):
@@ -116,6 +120,7 @@ def get_month_matrix(year: int, month: int):
             week.append(current)
             current += timedelta(days=1)
         weeks.append(week)
+        # Stop if we have gone past the current month
         if current.month != month and current.day > 7:
             break
     return weeks
@@ -146,12 +151,16 @@ def render_month_view(records: list, current: date):
             st.rerun()
 
     weeks = get_month_matrix(year, month)
-    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-    # Header
+    
+    # Header: Sunday → Saturday
+    days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     header_cols = st.columns(7)
     for i, day in enumerate(days):
-        header_cols[i].markdown(f"**{day}**")
+        # Make Sunday header also red
+        if day == "Sun":
+            header_cols[i].markdown(f"<b style='color:#ef4444'>{day}</b>", unsafe_allow_html=True)
+        else:
+            header_cols[i].markdown(f"**{day}**")
 
     # Body
     for week in weeks:
@@ -160,6 +169,7 @@ def render_month_view(records: list, current: date):
             with cols[i]:
                 is_current_month = d.month == month
                 is_today = d == date.today()
+                is_sunday = d.weekday() == 6          # Sunday
 
                 style = ""
                 if is_today:
@@ -167,9 +177,15 @@ def render_month_view(records: list, current: date):
                 elif not is_current_month:
                     style = "opacity:0.4;"
 
-                day_records = [r for r in records if r["date"] == d.isoformat()]
+                # Date number color
+                if is_sunday:
+                    date_html = f"<b style='color:#ef4444'>{d.day}</b>"
+                else:
+                    date_html = f"<b>{d.day}</b>"
 
-                st.markdown(f"<div style='{style}'><b>{d.day}</b></div>", unsafe_allow_html=True)
+                st.markdown(f"<div style='{style}'>{date_html}</div>", unsafe_allow_html=True)
+
+                day_records = [r for r in records if r["date"] == d.isoformat()]
 
                 for r in day_records[:3]:
                     color = "#ef4444" if r["type"] == "holiday" else "#10b981"
@@ -182,11 +198,12 @@ def render_month_view(records: list, current: date):
                     st.caption(f"+{len(day_records)-3} more")
 
 def render_week_view(records: list, current: date):
-    # Find Monday of the current week
-    monday = current - timedelta(days=current.weekday())
-    sunday = monday + timedelta(days=6)
+    # Find the Sunday of the current week
+    # weekday(): Mon=0 ... Sun=6  →  go back to previous Sunday
+    sunday = current - timedelta(days=(current.weekday() + 1) % 7)
+    saturday = sunday + timedelta(days=6)
 
-    st.subheader(f"Week: {monday.strftime('%b %d')} – {sunday.strftime('%b %d, %Y')}")
+    st.subheader(f"Week: {sunday.strftime('%b %d')} – {saturday.strftime('%b %d, %Y')}")
 
     c1, c2, c3, _ = st.columns([1, 1, 1, 5])
     with c1:
@@ -202,16 +219,22 @@ def render_week_view(records: list, current: date):
             st.session_state.current_date = current + timedelta(days=7)
             st.rerun()
 
-    days = []
-    for i in range(7):
-        days.append(monday + timedelta(days=i))
+    days = [sunday + timedelta(days=i) for i in range(7)]
 
     cols = st.columns(7)
     for i, d in enumerate(days):
         with cols[i]:
             is_today = d == date.today()
+            is_sunday = d.weekday() == 6
             bg = "background-color:#dbeafe;" if is_today else ""
-            st.markdown(f"<div style='{bg}padding:6px;border-radius:6px;'><b>{d.strftime('%a %d')}</b></div>",
+
+            # Day name + date
+            if is_sunday:
+                label = f"<b style='color:#ef4444'>{d.strftime('%a %d')}</b>"
+            else:
+                label = f"<b>{d.strftime('%a %d')}</b>"
+
+            st.markdown(f"<div style='{bg}padding:6px;border-radius:6px;'>{label}</div>",
                         unsafe_allow_html=True)
 
             day_records = [r for r in records if r["date"] == d.isoformat()]
@@ -243,11 +266,8 @@ def render_year_view(records: list, current: date):
             st.session_state.current_date = date(year + 1, 1, 1)
             st.rerun()
 
-    months = []
-    for m in range(1, 13):
-        months.append(date(year, m, 1))
+    months = [date(year, m, 1) for m in range(1, 13)]
 
-    # 4 rows × 3 months
     for row in range(4):
         cols = st.columns(3)
         for col_idx in range(3):
@@ -256,23 +276,26 @@ def render_year_view(records: list, current: date):
             with cols[col_idx]:
                 st.markdown(f"**{m_date.strftime('%B')}**")
                 weeks = get_month_matrix(year, m_date.month)
-                # Mini calendar
-                mini = ""
+
+                # Mini calendar text (Sunday first)
+                mini_lines = []
                 for week in weeks:
-                    line = ""
+                    line_parts = []
                     for d in week:
                         if d.month != m_date.month:
-                            line += " · "
+                            line_parts.append("·")
                         else:
                             day_recs = [r for r in records if r["date"] == d.isoformat()]
-                            if any(r["type"] == "holiday" for r in day_recs):
-                                line += f"**{d.day}** "
+                            if d.weekday() == 6:          # Sunday → mark specially
+                                line_parts.append(f"[{d.day}]")
+                            elif any(r["type"] == "holiday" for r in day_recs):
+                                line_parts.append(f"**{d.day}**")
                             elif day_recs:
-                                line += f"*{d.day}* "
+                                line_parts.append(f"*{d.day}*")
                             else:
-                                line += f"{d.day} "
-                    mini += line + "\n"
-                st.code(mini, language=None)
+                                line_parts.append(str(d.day))
+                    mini_lines.append(" ".join(line_parts))
+                st.code("\n".join(mini_lines), language=None)
 
 # ======================
 # MAIN APP (after login)
@@ -303,8 +326,11 @@ def main_app():
         st.subheader("➕ Add Record")
 
         with st.form("add_record_form", clear_on_submit=True):
-            r_type = st.selectbox("Type", ["personal", "holiday"],
-                                  format_func=lambda x: "Personal / Annual Record" if x == "personal" else "Public Holiday")
+            r_type = st.selectbox(
+                "Type",
+                ["personal", "holiday"],
+                format_func=lambda x: "Personal / Annual Record" if x == "personal" else "Public Holiday"
+            )
             title = st.text_input("Title *")
             r_date = st.date_input("Date *", value=date.today())
             notes = st.text_area("Notes (optional)")
@@ -339,7 +365,6 @@ def main_app():
     st.markdown("---")
     st.subheader("📋 All Records")
 
-    # Filter
     filter_type = st.selectbox("Filter", ["All", "Personal", "Holidays"], key="filter")
     filtered = records
     if filter_type == "Personal":
@@ -370,8 +395,11 @@ def main_app():
             if st.session_state.get("editing") == r["id"]:
                 with st.form(f"edit_form_{r['id']}"):
                     new_title = st.text_input("Title", value=r["title"])
-                    new_type = st.selectbox("Type", ["personal", "holiday"],
-                                            index=0 if r["type"] == "personal" else 1)
+                    new_type = st.selectbox(
+                        "Type",
+                        ["personal", "holiday"],
+                        index=0 if r["type"] == "personal" else 1
+                    )
                     new_date = st.date_input("Date", value=date.fromisoformat(r["date"]))
                     new_notes = st.text_area("Notes", value=r.get("notes", ""))
                     c1, c2 = st.columns(2)
